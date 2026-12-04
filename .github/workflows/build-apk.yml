@@ -29,7 +29,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y build-essential clang flex bison g++ gawk \
             gcc-multilib g++-multilib gettext git libncurses-dev libssl-dev \
-            python3 python3-setuptools rsync unzip zlib1g-dev file wget ack
+            python3 python3-setuptools rsync unzip zstd zlib1g-dev file wget ack
 
       - name: Resolve and extract SDK
         env:
@@ -37,12 +37,15 @@ jobs:
           T: ${{ github.event.inputs.target || 'armsr/armv8' }}
         run: |
           BASE="https://downloads.openwrt.org/releases/$V/targets/$T"
-          SDK=$(curl -fsSL "$BASE/" | grep -oE 'openwrt-sdk-[0-9][^"]*\.tar\.xz' | sort -u | tail -1)
+          SDK=$(curl -fsSL "$BASE/" | grep -oE 'openwrt-sdk-[0-9][^"<> ]*\.(tar\.zst|tar\.xz)' | sort -u | tail -1)
           test -n "$SDK"
-          curl -fsSL -o "$RUNNER_TEMP/sdk.tar.xz" "$BASE/$SDK"
+          curl -fsSL -o "$RUNNER_TEMP/sdk.archive" "$BASE/$SDK"
           mkdir -p "$RUNNER_TEMP/sdk"
-          tar -xf "$RUNNER_TEMP/sdk.tar.xz" -C "$RUNNER_TEMP/sdk"
-          echo "SDK_DIR=$RUNNER_TEMP/sdk/${SDK%.tar.xz}" >> "$GITHUB_ENV"
+            case "$SDK" in
+              *.tar.zst) tar --zstd -xf "$RUNNER_TEMP/sdk.archive" -C "$RUNNER_TEMP/sdk" ;;
+              *) tar -xf "$RUNNER_TEMP/sdk.archive" -C "$RUNNER_TEMP/sdk" ;;
+            esac
+          echo "SDK_DIR=$RUNNER_TEMP/sdk/${SDK%.tar.*}" >> "$GITHUB_ENV"
 
       - name: Place luci tree into SDK package feed
         run: |
