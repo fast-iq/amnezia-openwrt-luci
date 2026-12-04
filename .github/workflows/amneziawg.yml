@@ -1,0 +1,45 @@
+---
+name: "AmneziaWG package checks"
+
+on:
+  push:
+    branches: ["master"]
+    paths:
+      - "protocols/luci-proto-amneziawg/**"
+      - ".github/workflows/amneziawg.yml"
+  pull_request:
+    paths:
+      - "protocols/luci-proto-amneziawg/**"
+
+permissions: {}
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: JS syntax
+        run: |
+          node --check protocols/luci-proto-amneziawg/htdocs/luci-static/resources/protocol/amneziawg.js
+          node --check protocols/luci-proto-amneziawg/htdocs/luci-static/resources/view/amneziawg/status.js
+
+      - name: PO validity
+        run: |
+          for f in protocols/luci-proto-amneziawg/po/*/*.po; do
+            msgfmt -c -o /dev/null "$f"
+          done
+
+      - name: Build ucode
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake libjson-c-dev ninja-build
+          git clone --depth=1 https://github.com/jow-/ucode.git "$RUNNER_TEMP/ucode"
+          cmake -S "$RUNNER_TEMP/ucode" -B "$RUNNER_TEMP/ucode/build" \
+            -DUCODE_WITH_TESTS=0 -DUCODE_WITH_LIBUBUS=0 -DUCODE_WITH_LIBUDOC=0 -G Ninja
+          ninja -C "$RUNNER_TEMP/ucode/build"
+
+      - name: rpcd module harness
+        env:
+          UCODE: ${{ runner.temp }}/ucode/build/ucode
+        run: python3 protocols/luci-proto-amneziawg/tests/test-ucode.py
