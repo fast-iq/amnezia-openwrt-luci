@@ -1,0 +1,67 @@
+name: build luci-proto-amneziawg apk
+
+# Builds the AmneziaWG LuCI package with the official OpenWrt SDK so routers
+# can install/upgrade it via `apk add`. Produces an unsigned .apk
+# (install with --allow-untrusted) as a workflow artifact.
+
+on:
+  workflow_dispatch:
+    inputs:
+      openwrt_version:
+        description: "OpenWrt release whose SDK to build with"
+        default: "25.12.6"
+        required: true
+      target:
+        description: "SDK target (arch)"
+        default: "armsr/armv8"
+        required: true
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 20
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential clang flex bison g++ gawk \
+            gcc-multilib g++-multilib gettext git libncurses-dev libssl-dev \
+            python3 python3-setuptools rsync unzip zlib1g-dev file wget ack
+
+      - name: Resolve and extract SDK
+        env:
+          V: ${{ github.event.inputs.openwrt_version || '25.12.6' }}
+          T: ${{ github.event.inputs.target || 'armsr/armv8' }}
+        run: |
+          BASE="https://downloads.openwrt.org/releases/$V/targets/$T"
+          SDK=$(curl -fsSL "$BASE/" | grep -oE 'openwrt-sdk-[0-9][^"]*\.tar\.xz' | sort -u | tail -1)
+          test -n "$SDK"
+          curl -fsSL -o "$RUNNER_TEMP/sdk.tar.xz" "$BASE/$SDK"
+          mkdir -p "$RUNNER_TEMP/sdk"
+          tar -xf "$RUNNER_TEMP/sdk.tar.xz" -C "$RUNNER_TEMP/sdk"
+          echo "SDK_DIR=$RUNNER_TEMP/sdk/${SDK%.tar.xz}" >> "$GITHUB_ENV"
+
+      - name: Place luci tree into SDK package feed
+        run: |
+          mkdir -p "$SDK_DIR/packages/luci"
+          rsync -a --exclude .github "$GITHUB_WORKSPACE/" "$SDK_DIR/packages/luci/"
+
+      - name: Compile package
+        run: |
+          cd "$SDK_DIR"
+          make package/luci/protocols/luci-proto-amneziawg/compile -j"$(nproc)"
+
+      - name: Upload artifact
+        run: |
+          APK=$(find "$SDK_DIR/bin/packages" -name 'luci-proto-amneziawg-*.apk' | head -1)
+          test -n "$APK"
+          echo "built: $APK"
+          cp "$APK" "$GITHUB_WORKSPACE/"
+        shell: bash
+      - uses: actions/upload-artifact@v4
+        with:
+          name: luci-proto-amneziawg-apk
+          path: luci-proto-amneziawg-*.apk
