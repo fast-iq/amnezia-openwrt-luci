@@ -1,8 +1,9 @@
 name: build luci-proto-amneziawg apk
 
-# Builds the AmneziaWG LuCI package with the official OpenWrt SDK so routers
-# can install/upgrade it via `apk add`. Produces an unsigned .apk
-# (install with --allow-untrusted) as a workflow artifact.
+# Builds the AmneziaWG LuCI package (plus its .lmo translations package) with
+# the official OpenWrt SDK. Output: unsigned .apk files as workflow artifacts,
+# installable on routers via `apk add --allow-untrusted --force-overwrite`.
+# Recipe proven with a local SDK build (OpenWrt 25.12.6 / armsr-armv8).
 
 on:
   workflow_dispatch:
@@ -47,25 +48,40 @@ jobs:
             esac
           echo "SDK_DIR=$RUNNER_TEMP/sdk/${SDK%.tar.*}" >> "$GITHUB_ENV"
 
-      - name: Place luci tree into SDK package feed
+      - name: Assemble SDK package feed
         run: |
-          mkdir -p "$SDK_DIR/packages/luci"
-          rsync -a --exclude .github "$GITHUB_WORKSPACE/" "$SDK_DIR/packages/luci/"
+          # path targets resolve under package/ (singular); ship a minimal
+          # feed: luci.mk + our package + its luci-tree dependency
+          cd "$SDK_DIR"
+          mkdir -p package/awgluci/protocols package/awgluci/libs
+          cp "$GITHUB_WORKSPACE/luci.mk" package/awgluci/
+          cp -a "$GITHUB_WORKSPACE/protocols/luci-proto-amneziawg" package/awgluci/protocols/
+          cp -a "$GITHUB_WORKSPACE/libs/luci-lib-uqr" package/awgluci/libs/
+
+      - name: Build po2lmo host tool
+        run: |
+          # luci.mk calls po2lmo on the host PATH to compile po/*.po -> *.lmo;
+          # the SDK only builds it when luci itself builds, so build it from
+          # the self-contained sources in modules/luci-base/src
+          cd "$GITHUB_WORKSPACE/modules/luci-base/src"
+          make po2lmo
+          install -m755 po2lmo "$SDK_DIR/staging_dir/host/bin/"
 
       - name: Compile package
         run: |
           cd "$SDK_DIR"
           make defconfig
-          make package/luci/protocols/luci-proto-amneziawg/compile -j"$(nproc)"
+          make package/awgluci/protocols/luci-proto-amneziawg/compile -j1 V=s
 
-      - name: Upload artifact
+      - name: Upload artifacts
         run: |
-          APK=$(find "$SDK_DIR/bin/packages" -name 'luci-proto-amneziawg-*.apk' | head -1)
-          test -n "$APK"
-          echo "built: $APK"
-          cp "$APK" "$GITHUB_WORKSPACE/"
-        shell: bash
+          find "$SDK_DIR/bin/packages" -name '*.apk' -exec cp -t "$GITHUB_WORKSPACE/" {} +
+          ls -l "$GITHUB_WORKSPACE"/*.apk
+          ls "$GITHUB_WORKSPACE"/luci-proto-amneziawg-*.apk >/dev/null
       - uses: actions/upload-artifact@v4
         with:
           name: luci-proto-amneziawg-apk
-          path: luci-proto-amneziawg-*.apk
+          path: |
+            luci-proto-amneziawg-*.apk
+            luci-i18n-amneziawg-*.apk
+            luci-lib-uqr-*.apk
