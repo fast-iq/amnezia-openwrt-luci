@@ -26,6 +26,8 @@ jobs:
 
       - name: PO validity
         run: |
+          sudo apt-get update
+          sudo apt-get install -y gettext
           for f in protocols/luci-proto-amneziawg/po/*/*.po; do
             msgfmt -c -o /dev/null "$f"
           done
