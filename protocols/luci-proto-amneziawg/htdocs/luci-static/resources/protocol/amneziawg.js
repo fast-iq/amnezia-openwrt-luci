@@ -165,24 +165,74 @@ function buildSVGQRCode(data, code) {
 		blackColor: 'black'
 	};
 
-	try {
-		const svg = uqr.renderSVG(data, options);
-		code.style.opacity = '';
-		dom.content(code, Object.assign(E(svg), {
-			style: 'width:100%;height:auto'
-		}));
-	}
-	catch (e) {
-		console.warn('QR generation failed:', e);
+	// Phones cannot reliably scan codes denser than version 30 off a
+	// screen: ZXing hands the app garbled text and the AmneziaWG client
+	// rejects a perfectly valid config with "unknown section in Config".
+	// A full AmneziaWG config carrying multi-KB decoy templates lands on
+	// v40, so degrade the payload instead of emitting an unreadable code:
+	//   1. full config;
+	//   2. I1-I5 replaced with a short, valid TLS-like template (junk
+	//      sizes, paddings and magic headers are kept — only the mimicry
+	//      fidelity of the first bytes drops; decoy templates are
+	//      sender-local and never need to match the server);
+	//   3. last resort: I1-I5 stripped.
+	// The text field next to the QR always carries the full config.
+	const tryEncode = function(payload) {
+		for (const ecc of [ 'H', 'M', 'Q', 'L' ]) {
+			try {
+				return uqr.renderSVG(payload, Object.assign({}, options, {
+					ecc: ecc,
+					boostEcc: false,
+					maxVersion: 30
+				}));
+			}
+			catch (e) {
+				/* capacity overflow at this ECC level — try a weaker one */
+			}
+		}
+		return null;
+	};
 
-		code.style.opacity = '';
-		dom.content(code, E('div', {
-			'class': 'alert-message warning',
-			'style': 'margin:0;text-align:center'
-		}, [
-			_('QR code generation failed. The configuration may be too large.')
-		]));
+	const compactDecoys = function(config) {
+		return config.replace(/^(I[1-5]) = .*$/gm,
+			(match, key) => key + ' = <b 0x16030102000001000000000000><t><r 64>');
+	};
+
+	const stripDecoys = function(config) {
+		return config.replace(/^I[1-5] = .*$/gm, '');
+	};
+
+	const variants = [ [ data, null ],
+		[ compactDecoys(data), _('The QR code embeds shortened decoy templates to stay scannable. The full configuration is shown in the text field above — copy it for maximum traffic mimicry fidelity.') ],
+		[ stripDecoys(data), _('The QR code embeds no decoy templates to stay scannable. The full configuration is shown in the text field above — copy it for maximum traffic mimicry fidelity.') ] ];
+
+	for (const [ payload, note ] of variants) {
+		const svg = tryEncode(payload);
+
+		if (svg !== null) {
+			code.style.opacity = '';
+			// note lives inside `code` so every re-render replaces it —
+			// handleConfigChange fires on every option change
+			dom.content(code, [ Object.assign(E(svg), {
+				style: 'width:100%;height:auto'
+			}) ].concat(note !== null ? [ E('div', {
+				'class': 'alert-message notice',
+				'style': 'margin:0.5em 0;text-align:center'
+			}, [ note ]) ] : []));
+
+			return;
+		}
 	}
+
+	console.warn('QR generation failed: config exceeds even the relaxed encodings');
+
+	code.style.opacity = '';
+	dom.content(code, E('div', {
+		'class': 'alert-message warning',
+		'style': 'margin:0;text-align:center'
+	}, [
+		_('QR code generation failed. The configuration may be too large.')
+	]));
 }
 
 const cbiKeyPairGenerate = form.DummyValue.extend({
