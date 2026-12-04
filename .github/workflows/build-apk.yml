@@ -55,6 +55,7 @@ jobs:
       - name: Compile package
         run: |
           cd "$SDK_DIR"
+          make defconfig
           make package/luci/protocols/luci-proto-amneziawg/compile -j"$(nproc)"
 
       - name: Upload artifact
