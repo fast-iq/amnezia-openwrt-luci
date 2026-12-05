@@ -1,16 +1,18 @@
 name: build luci-proto-amneziawg apk
 
 # Builds the AmneziaWG LuCI package (plus its .lmo translations package) with
-# the official OpenWrt SDK. Output: unsigned .apk files as workflow artifacts,
-# installable on routers via `apk add --allow-untrusted --force-overwrite`.
-# Recipe proven with a local SDK build (OpenWrt 25.12.6 / armsr-armv8).
+# the official OpenWrt SDK, once per requested OpenWrt release (matrix).
+# Output: unsigned .apk files per version, published to the rolling
+# "apk-latest" GitHub Release together with VERSIONS.txt. Routers pick the
+# newest built version <= their own (never older) — see awg-router-dist
+# install.sh. Add newer OpenWrt releases to `versions` as they come out.
 
 on:
   workflow_dispatch:
     inputs:
-      openwrt_version:
-        description: "OpenWrt release whose SDK to build with"
-        default: "25.12.6"
+      versions:
+        description: "OpenWrt releases to build for (space-separated)"
+        default: "25.12.5 25.12.6"
         required: true
       target:
         description: "SDK target (arch)"
@@ -18,8 +20,25 @@ on:
         required: true
 
 jobs:
-  build:
+  setup:
     runs-on: ubuntu-24.04
+    outputs:
+      versions: ${{ steps.m.outputs.versions }}
+    steps:
+      - id: m
+        env:
+          V: ${{ github.event.inputs.versions || '25.12.5 25.12.6' }}
+        run: |
+          jq -r '"versions=" + ($ENV.V | split(" ") | map(select(length > 0)) | tojson)' \
+            | tee -a "$GITHUB_OUTPUT"
+
+  build:
+    needs: setup
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        openwrt_version: ${{ fromJSON(needs.setup.outputs.versions) }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -34,7 +53,7 @@ jobs:
 
       - name: Resolve and extract SDK
         env:
-          V: ${{ github.event.inputs.openwrt_version || '25.12.6' }}
+          V: ${{ matrix.openwrt_version }}
           T: ${{ github.event.inputs.target || 'armsr/armv8' }}
         run: |
           BASE="https://downloads.openwrt.org/releases/$V/targets/$T"
@@ -42,10 +61,10 @@ jobs:
           test -n "$SDK"
           curl -fsSL -o "$RUNNER_TEMP/sdk.archive" "$BASE/$SDK"
           mkdir -p "$RUNNER_TEMP/sdk"
-            case "$SDK" in
-              *.tar.zst) tar --zstd -xf "$RUNNER_TEMP/sdk.archive" -C "$RUNNER_TEMP/sdk" ;;
-              *) tar -xf "$RUNNER_TEMP/sdk.archive" -C "$RUNNER_TEMP/sdk" ;;
-            esac
+          case "$SDK" in
+            *.tar.zst) tar --zstd -xf "$RUNNER_TEMP/sdk.archive" -C "$RUNNER_TEMP/sdk" ;;
+            *) tar -xf "$RUNNER_TEMP/sdk.archive" -C "$RUNNER_TEMP/sdk" ;;
+          esac
           echo "SDK_DIR=$RUNNER_TEMP/sdk/${SDK%.tar.*}" >> "$GITHUB_ENV"
 
       - name: Assemble SDK package feed
@@ -68,20 +87,48 @@ jobs:
           install -m755 po2lmo "$SDK_DIR/staging_dir/host/bin/"
 
       - name: Compile package
+        env:
+          V: ${{ matrix.openwrt_version }}
         run: |
           cd "$SDK_DIR"
           make defconfig
           make package/awgluci/protocols/luci-proto-amneziawg/compile -j1 V=s
+          mkdir -p "$GITHUB_WORKSPACE/out/apk/$V"
+          find "$SDK_DIR/bin/packages" -name '*.apk' -exec cp -t "$GITHUB_WORKSPACE/out/apk/$V/" {} +
+          ls -l "$GITHUB_WORKSPACE/out/apk/$V/"
+          ls "$GITHUB_WORKSPACE/out/apk/$V/"/luci-proto-amneziawg-*.apk >/dev/null
 
-      - name: Upload artifacts
-        run: |
-          find "$SDK_DIR/bin/packages" -name '*.apk' -exec cp -t "$GITHUB_WORKSPACE/" {} +
-          ls -l "$GITHUB_WORKSPACE"/*.apk
-          ls "$GITHUB_WORKSPACE"/luci-proto-amneziawg-*.apk >/dev/null
       - uses: actions/upload-artifact@v4
         with:
-          name: luci-proto-amneziawg-apk
-          path: |
-            luci-proto-amneziawg-*.apk
-            luci-i18n-amneziawg-*.apk
-            luci-lib-uqr-*.apk
+          name: apk-${{ matrix.openwrt_version }}
+          path: out/apk/${{ matrix.openwrt_version }}/*.apk
+
+  release:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: apk-*
+          path: stage
+
+      - name: Assemble rolling release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p rel/apk
+          find stage -name '*.apk' -exec cp -t rel/apk/ {} +
+          # VERSIONS.txt: built OpenWrt versions, newest first; one per line
+          find stage -maxdepth 1 -mindepth 1 -type d -name 'apk-*' \
+            | sed 's|.*apk-||' | sort -uVr > rel/VERSIONS.txt
+          # FILES.txt: "<openwrt_version> <apk filename>" for install.sh
+          find stage -name '*.apk' \
+            | sed -E 's|^stage/apk-([^/]+)/[^/]*/([^/]+\.apk)$|\1 \2|' \
+            | sort > rel/FILES.txt
+          cat rel/VERSIONS.txt rel/FILES.txt
+          gh release delete apk-latest --cleanup-tag -y 2>/dev/null || true
+          gh release create apk-latest --title "AmneziaWG LuCI apks (rolling)" \
+            --notes "Unsigned .apk packages for \`luci-proto-amneziawg\`. Install via the awg-router-dist one-liner, which picks the newest built OpenWrt version not newer than the router's. Versions built: $(tr '\n' ' ' < rel/VERSIONS.txt)." \
+            rel/apk/*.apk rel/VERSIONS.txt rel/FILES.txt
