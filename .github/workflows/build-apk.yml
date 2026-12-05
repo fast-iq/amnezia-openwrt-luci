@@ -118,6 +118,7 @@ jobs:
       - name: Assemble rolling release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
         run: |
           mkdir -p rel/apk
           # same filenames across OpenWrt versions -> prefix with the version
