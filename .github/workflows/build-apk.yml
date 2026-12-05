@@ -25,6 +25,14 @@ jobs:
     outputs:
       versions: ${{ steps.m.outputs.versions }}
     steps:
+      - uses: actions/checkout@v4
+
+      - name: best-effort ucode install (module syntax gate)
+        run: sudo apt-get update -q && sudo apt-get install -y -q ucode || true
+
+      - name: LuCI schema + cross-ref gates
+        run: python3 ci/luci_schema_check.py
+
       - id: m
         env:
           V: ${{ github.event.inputs.versions || '25.12.5 25.12.6' }}
