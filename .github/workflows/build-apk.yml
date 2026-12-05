@@ -120,14 +120,19 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           mkdir -p rel/apk
-          find stage -name '*.apk' -exec cp -t rel/apk/ {} +
+          # same filenames across OpenWrt versions -> prefix with the version
+          for d in stage/apk-*; do
+            V=${d#stage/apk-}
+            for f in "$d"/*.apk; do
+              cp "$f" "rel/apk/${V}--$(basename "$f")"
+            done
+          done
           # VERSIONS.txt: built OpenWrt versions, newest first; one per line
           find stage -maxdepth 1 -mindepth 1 -type d -name 'apk-*' \
             | sed 's|.*apk-||' | sort -uVr > rel/VERSIONS.txt
           # FILES.txt: "<openwrt_version> <apk filename>" for install.sh
-          find stage -name '*.apk' \
-            | sed -E 's|^stage/apk-([^/]+)/[^/]*/([^/]+\.apk)$|\1 \2|' \
-            | sort > rel/FILES.txt
+          find rel/apk -name '*.apk' -printf '%f\n' \
+            | sed -E 's|^([0-9][0-9.]*)--(.*)$|\1 \0|' | sort > rel/FILES.txt
           cat rel/VERSIONS.txt rel/FILES.txt
           gh release delete apk-latest --cleanup-tag -y 2>/dev/null || true
           gh release create apk-latest --title "AmneziaWG LuCI apks (rolling)" \
