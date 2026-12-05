@@ -29,8 +29,9 @@ jobs:
         env:
           V: ${{ github.event.inputs.versions || '25.12.5 25.12.6' }}
         run: |
-          jq -r '"versions=" + ($ENV.V | split(" ") | map(select(length > 0)) | tojson)' \
+          python3 -c 'import json,os; print("versions="+json.dumps(os.environ["V"].split()))' \
             | tee -a "$GITHUB_OUTPUT"
+          echo "matrix will be: ${{ steps.m.outputs.versions }}"
 
   build:
     needs: setup
@@ -38,7 +39,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        openwrt_version: ${{ fromJSON(needs.setup.outputs.versions) }}
+        openwrt_version: ${{ fromJSON(needs.setup.outputs.versions || '["25.12.5","25.12.6"]') }}
     steps:
       - uses: actions/checkout@v4
         with:
